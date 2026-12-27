@@ -20,6 +20,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include "brand.h"
 
 #define MOD "physics_lab"
 #define STRIDE 0x1A0
@@ -1054,7 +1055,7 @@ static void DrawDiffToast() {
             ImGui::TextUnformatted(t);
             ImGui::PopStyleColor();
         }
-        paper::Dim("Physics Lab");
+        brand::Signature("Tasman Heavy Physics Lab");
     }
     ImGui::End();
     ImGui::PopStyleVar(2);
@@ -1084,12 +1085,7 @@ static void OnFrame(uintptr_t site) {
     if (ImGui::Begin("##physics_lab_panel", nullptr, fl)) {
         paper::Sheet();
         ImGui::Dummy(ImVec2(0, 4 * k));
-        {
-            paper::Font f(paper::fBlack, paper::kTitle * 0.85f);
-            char t[96];
-            snprintf(t, sizeof t, "PHYSICS LAB  %s", kPages[s.page < 0 ? 0 : s.page]);
-            ImGui::TextUnformatted(t);
-        }
+        brand::Header("PHYSICS LAB", kPages[s.page < 0 ? 0 : s.page]);
         Txt(INK, "%s", s.name);
         paper::Dim(s.status);
         {

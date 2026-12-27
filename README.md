@@ -14,7 +14,7 @@ Physics Lab shows the real physics of whatever you drive, read from the game its
 
 **Works on:** Dirt Town 0.2.0, build 8bc760ee0dcf, only.
 
-**Download:** version 0.6.0-beta.2, on the [releases page](https://github.com/Tasman-Heavy/dirt-town-physics-lab/releases). It's a beta.
+**Download:** version 0.6.0-beta.3, on the [releases page](https://github.com/Tasman-Heavy/dirt-town-physics-lab/releases). It's a beta.
 
 ## What it does
 

@@ -1,5 +1,10 @@
 # Physics Lab: changelog
 
+## 0.6.0-beta.3 (not released yet)
+
+- New: Physics Lab is now a Tasman Heavy mod. The panel has a Tasman Heavy header with the page's name in it, and the diff lock's slip, the log and a new settings file carry the name too.
+- Nothing else changed: the figures, the keys and the diff lock work as in beta 2.
+
 ## 0.6.0-beta.2 (23 December 2026)
 
 - New: the diff lock is a real lock. It joins the truck's rear drive wheels so that none can spin on its own, like a tandem-drive truck's diff locks. A 6x6's front diff stays open, so it still steers. It goes in at 40 km/h or less with no wheels spinning and the throttle eased, stays in until the driveline has unwound, and drops out over 40. Before, the key only tightened the game's limited slip, which moves torque but lets the wheels turn at different speeds.

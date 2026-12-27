@@ -35,7 +35,7 @@
 
 #include "paper.h"
 
-#define HOST_VERSION "0.6.0-beta.2"
+#define HOST_VERSION "0.6.0-beta.3"
 #define GAME_ID "8bc760ee0dcf"
 
 // ---- the game's code and data, build 8bc760ee0dcf (offsets from dirttown.exe's base)
@@ -122,7 +122,7 @@ static void WriteDefaultIni() {
     if (GetFileAttributesA(g_ini) != INVALID_FILE_ATTRIBUTES) return;
     FILE* f = fopen(g_ini, "w");
     if (!f) return;
-    fprintf(f, "; Physics Lab %s settings. Keys are Dear ImGui key names (Insert, Home, End, F5, PageUp, Keypad5 ...);\n"
+    fprintf(f, "; Tasman Heavy Physics Lab %s settings. Keys are Dear ImGui key names (Insert, Home, End, F5, PageUp, Keypad5 ...);\n"
                "; none turns one off. Read again within a second of a change while the game runs.\n[physics_lab]\n",
             HOST_VERSION);
     for (const Setting& s : kSettings) fprintf(f, "; %s\n%s=%s\n", s.note, s.name, s.def);
@@ -620,7 +620,7 @@ static void Start() {
     g_base = (uint8_t*)GetModuleHandleW(nullptr);
     QueryPerformanceFrequency(&g_qpf);
     WriteDefaultIni();
-    Log("Physics Lab %s (standalone, XInput1_4.dll) for Dirt Town %s; the game at %p", HOST_VERSION, GAME_ID, (void*)g_base);
+    Log("Tasman Heavy Physics Lab %s (standalone, XInput1_4.dll) for Dirt Town %s; the game at %p", HOST_VERSION, GAME_ID, (void*)g_base);
     const char* why = CheckGame();
     if (why) {
         Log("not game %s (%s): off, XInput passed on only. A Physics Lab for this build is needed.", GAME_ID, why);
