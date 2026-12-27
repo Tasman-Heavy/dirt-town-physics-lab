@@ -5,11 +5,12 @@
 // What it reads (game 0.2.0, 8bc760ee0dcf and d92831bb5c11):
 //  - the wheel list {data, count, capacity} at machine + 0xF80 (physics_lab.c finds it; the field layout is described
 //    there). Every wheeled class seen keeps one: truck, hooklift, feeder, walker and the format 2 machines.
-//  - the machine's Jolt bodies (Jolt 5.6, double precision): Body +0x00 centre of mass (double[4], w = z), +0x20
+//  - the machine's Jolt bodies (Jolt 5.6, double precision): Body +0x00 centre of mass (double[3]), +0x20
 //    rotation, +0x58 MotionProperties*, +0x60 user data, +0x80 BodyID, +0x88 motion type (2 dynamic);
 //    MotionProperties +0x00 linear and +0x10 angular velocity, +0x20 inverse inertia, +0x58 inverse mass.
 //    The body list (PhysicsSystem + 0x10: Jolt's Array<Body*> = size, capacity, elements; a BodyID's low 23 bits are
-//    its slot) is looked for from the site, then the machine's bodies by user data or by the BodyIDs it holds.
+//    its slot) is found from the site (site -> world -> +0x38 PhysicsSystem), and the machine's bodies are the
+//    BodyIDs in its own list at machine + 0xFC8.
 // Every read is guarded; what cannot be found shows as "-" and a log line, never a fault in the game.
 #define WIN32_LEAN_AND_MEAN
 #define _CRT_SECURE_NO_WARNINGS
@@ -25,7 +26,8 @@
 
 #define MOD "physics_lab"
 #define MAXW 24
-#define MAXB 12
+#define MAXB 24
+#define BODIES_OFF 0xFC8                // machine -> the BodyIDs it is made of now, {data, count, capacity}, its main body first
 #define G 9.81
 #define TELEMETRY_DIR "physics_lab_telemetry"   // beside the DLL, in the game's folder
 
@@ -102,7 +104,6 @@ static int ReadJBody(uintptr_t a, JBody* o) {
     memcpy(d, b, 32);
     for (int i = 0; i < 3; i++)
         if (!std::isfinite(d[i]) || fabs(d[i]) > 1e6) return 0;
-    if (d[3] != d[2]) return 0;
     float q[4];
     memcpy(q, b + 0x20, 16);
     double qn = (double)q[0] * q[0] + (double)q[1] * q[1] + (double)q[2] * q[2] + (double)q[3] * q[3];
@@ -130,7 +131,16 @@ static int ReadJBody(uintptr_t a, JBody* o) {
         o->v = {F4(mp, 0), F4(mp, 4), F4(mp, 8)};
         o->w = {F4(mp, 0x10), F4(mp, 0x14), F4(mp, 0x18)};
         float ii[3] = {F4(mp, 0x20), F4(mp, 0x24), F4(mp, 0x28)};
-        o->inertia = {ii[0] > 0 ? 1.0 / ii[0] : 0, ii[1] > 0 ? 1.0 / ii[1] : 0, ii[2] > 0 ? 1.0 / ii[2] : 0};
+        // kept along the body's principal axes, which the quaternion at +0x30 turns into its own: Ixx, Iyy, Izz there
+        float pq[4];
+        memcpy(pq, mp + 0x30, 16);
+        double pn = (double)pq[0] * pq[0] + (double)pq[1] * pq[1] + (double)pq[2] * pq[2] + (double)pq[3] * pq[3];
+        if (!(fabs(pn - 1) < 1e-3)) pq[0] = pq[1] = pq[2] = 0, pq[3] = 1;
+        const V3 axis[3] = {QRot(pq, {1, 0, 0}), QRot(pq, {0, 1, 0}), QRot(pq, {0, 0, 1})};
+        for (int i = 0; i < 3; i++) {
+            const double I = ii[i] > 0 ? 1.0 / ii[i] : 0;
+            o->inertia = o->inertia + V3{axis[i].x * axis[i].x, axis[i].y * axis[i].y, axis[i].z * axis[i].z} * I;
+        }
     }
     return 1;
 }
@@ -163,40 +173,70 @@ static int IsBodyArray(uint64_t size, uint64_t cap, uintptr_t elems) {
     return good >= 4;
 }
 
-static int TryArrayAt(const unsigned char* buf, size_t n, size_t o, uintptr_t where, const char* how) {
-    if (o + 24 > n) return 0;
-    uint64_t size, cap;
-    uintptr_t el;
-    memcpy(&size, buf + o, 8);
-    memcpy(&cap, buf + o + 8, 8);
-    memcpy(&el, buf + o + 16, 8);
-    if (size < 8 || size > cap || cap > 4000000 || el < 0x10000 || (el & 7)) return 0;
-    if (!IsBodyArray(size, cap, el)) return 0;
-    g_elems = el;
-    g_bsize = size;
-    snprintf(g_blist_how, sizeof g_blist_how, "%s (%llu slots)", how, (unsigned long long)size);
-    (void)where;
+// Where the body list is: from the site, up to two pointers on (site + at[0] -> + at[1] -> + at[2]). It is walked again
+// every tick, as the world behind it is another one after a load while the site stays where it is.
+static struct { int hops; size_t at[3]; } g_path;
+
+static uintptr_t WalkPath(uintptr_t site) {
+    uintptr_t a = site + g_path.at[0];
+    for (int i = 1; i <= g_path.hops; i++) {
+        if (!Rd(&a, a, 8) || a < 0x10000) return 0;
+        a += g_path.at[i];
+    }
+    return a;
+}
+
+static int ReadArray(uintptr_t a, uint64_t* size, uintptr_t* elems) {
+    uint64_t v[3];
+    if (!a || !Rd(v, a, sizeof v)) return 0;
+    if (v[0] < 8 || v[0] > v[1] || v[1] > 4000000 || v[2] < 0x10000 || (v[2] & 7)) return 0;
+    *size = v[0];
+    *elems = v[2];
     return 1;
 }
 
-// The site holds the PhysicsSystem itself or a pointer to it (or to an object it is a member of).
+static int TryPath(uintptr_t site, int hops, size_t o0, size_t o1, size_t o2) {
+    g_path = {hops, {o0, o1, o2}};
+    uint64_t size;
+    uintptr_t el;
+    if (!ReadArray(WalkPath(site), &size, &el) || !IsBodyArray(size, size, el)) return 0;
+    g_elems = el;
+    g_bsize = size;
+    char how[64];
+    if (hops == 0) snprintf(how, sizeof how, "site+0x%zX", o0);
+    else if (hops == 1) snprintf(how, sizeof how, "site+0x%zX -> +0x%zX", o0, o1);
+    else snprintf(how, sizeof how, "site+0x%zX -> +0x%zX -> +0x%zX", o0, o1, o2);
+    snprintf(g_blist_how, sizeof g_blist_how, "%s (%llu slots)", how, (unsigned long long)size);
+    return 1;
+}
+
+// The list as it is this tick (bodies come and go); 0 when it is not there any more.
+static int RefreshBodyList(uintptr_t site) {
+    if (!g_elems) return 0;
+    if (site && ReadArray(WalkPath(site), &g_bsize, &g_elems)) return 1;
+    g_elems = 0;
+    g_bsize = 0;
+    return 0;
+}
+
+// The site points to the world, which points to the PhysicsSystem at +0x38 (the game's own way to it, 0x4E6FB0 on
+// d92831bb5c11); the list is at +0x10 there. Else the site holds the PhysicsSystem itself, or a pointer to it.
 static void FindBodyList(uintptr_t site) {
     static unsigned char sb[0x40000];
     size_t got = 0;
     while (got < sizeof sb && Rd(sb + got, site + got, 0x1000)) got += 0x1000;
-    char how[96];
-    for (size_t o = 0; o + 24 <= got; o += 8) {
-        snprintf(how, sizeof how, "site+0x%zX", o);
-        if (TryArrayAt(sb, got, o, site + o, how)) return;
-    }
-    static unsigned char in[0x400];
     for (size_t o = 0; o + 8 <= got; o += 8) {
         uintptr_t p = U8(sb, (int)o);
-        if (p < 0x10000 || p > 0x7FFFFFFFFFFFull || (p & 7) || !Readable(p, sizeof in) || !Rd(in, p, sizeof in)) continue;
-        for (size_t o2 = 0; o2 + 24 <= sizeof in; o2 += 8) {
-            snprintf(how, sizeof how, "site+0x%zX -> +0x%zX", o, o2);
-            if (TryArrayAt(in, sizeof in, o2, p + o2, how)) return;
-        }
+        if (p < 0x10000 || p > 0x7FFFFFFFFFFFull || (p & 7) || !Readable(p, 0x40)) continue;
+        if (TryPath(site, 2, o, 0x38, 0x10)) return;
+    }
+    for (size_t o = 0; o + 24 <= got; o += 8)
+        if (TryPath(site, 0, o, 0, 0)) return;
+    for (size_t o = 0; o + 8 <= got; o += 8) {
+        uintptr_t p = U8(sb, (int)o);
+        if (p < 0x10000 || p > 0x7FFFFFFFFFFFull || (p & 7) || !Readable(p, 0x100)) continue;
+        for (size_t o2 = 0; o2 + 24 <= 0x100; o2 += 8)
+            if (TryPath(site, 1, o, o2, 0)) return;
     }
     snprintf(g_blist_how, sizeof g_blist_how, "not found from the site");
 }
@@ -252,6 +292,7 @@ static WheelState g_ws[MAXW];
 static uintptr_t g_body_ptr[MAXB];
 static uint32_t g_body_id[MAXB];
 static int g_nb;
+static bool g_listed;                    // they are the machine's own list (its main body first)
 static int g_find_wait;                  // ticks until the next look for bodies
 static V3 g_vel, g_acc, g_prev_vel, g_cc_prev;
 static bool g_has_prev_vel, g_has_cc_prev;
@@ -282,6 +323,7 @@ static void ResetMachine(uintptr_t m) {
     g_m = m;
     memset(g_ws, 0, sizeof g_ws);
     g_nb = 0;
+    g_listed = false;
     g_find_wait = 0;
     g_has_prev_vel = g_has_cc_prev = g_has_yaw_prev = false;
     g_vel = g_acc = {0, 0, 0};
@@ -291,7 +333,33 @@ static void ResetMachine(uintptr_t m) {
     ResetPeaks();
 }
 
-// The machine's bodies: those whose user data is the machine, else the dynamic bodies whose BodyIDs it holds.
+// The machine's own list of its bodies, read every tick: a bucket coming on or off changes it. 0 when it has none, or
+// one that is not all bodies.
+static int ListedBodies(uintptr_t m) {
+    uint64_t v[3];
+    uint32_t ids[64];
+    if (!g_elems || !Rd(v, m + BODIES_OFF, sizeof v) || v[0] < 0x10000 || v[1] < 1 || v[1] > 64 || v[2] < v[1] || v[2] > 4096)
+        return 0;
+    if (!Rd(ids, v[0], (size_t)v[1] * 4)) return 0;
+    uintptr_t ptr[MAXB];
+    uint32_t id[MAXB];
+    int n = 0;
+    for (uint64_t i = 0; i < v[1]; i++) {
+        JBody b;
+        if (!BodyById(ids[i], &b)) return 0;
+        if (b.motion != 2) continue;
+        if (n == MAXB) return 0;             // more than we keep: no mass rather than a wrong one
+        ptr[n] = b.a;
+        id[n++] = ids[i];
+    }
+    memcpy(g_body_ptr, ptr, sizeof ptr[0] * n);
+    memcpy(g_body_id, id, sizeof id[0] * n);
+    g_nb = n;
+    return n;
+}
+
+// The machine's bodies: its own list; else those whose user data is the machine, else the dynamic bodies whose BodyIDs it
+// holds.
 static void FindMachineBodies(uintptr_t m, V3 ref, const char* name, char* how, size_t hn) {
     g_nb = 0;
     int by_user = 0, by_id = 0;
@@ -299,7 +367,8 @@ static void FindMachineBodies(uintptr_t m, V3 ref, const char* name, char* how, 
         snprintf(how, hn, "no body list (%s)", g_blist_how);
         return;
     }
-    for (uint64_t i = 0; i < g_bsize && g_nb < MAXB; i++) {
+    g_listed = ListedBodies(m) > 0;
+    for (uint64_t i = 0; i < g_bsize && g_nb < MAXB && !g_listed; i++) {
         uintptr_t p;
         if (!Rd(&p, g_elems + i * 8, 8) || (p & 1) || p < 0x10000) continue;
         unsigned char hb[0x90];
@@ -330,7 +399,9 @@ static void FindMachineBodies(uintptr_t m, V3 ref, const char* name, char* how, 
             by_id++;
         }
     }
-    if (by_user)
+    if (g_listed)
+        snprintf(how, hn, "%d in the machine's list", g_nb);
+    else if (by_user)
         snprintf(how, hn, "%d by user data", by_user);
     else if (by_id)
         snprintf(how, hn, "%d by the BodyIDs it holds", by_id);
@@ -410,8 +481,8 @@ static void RefreshKeys() {
 }
 
 // ------------------------------------------------------------------------------------------------------- one tick
-static V3 Contact(const unsigned char* r) {     // where a wheel touches the ground, in the world
-    const int o = PhysLabWheel.contact;
+static V3 Centre(const unsigned char* r) {      // a wheel's centre in the world
+    const int o = PhysLabWheel.centre;
     return V3{D8(r, o), D8(r, o + 8), D8(r, o + 16)};
 }
 
@@ -419,6 +490,7 @@ extern "C" void LabTick(uintptr_t site, uintptr_t m, int off, const char* name) 
     static unsigned char rec[MAXW * STRIDE_MAX];
     static Snap s;
     static int list_tries, list_wait, key_wait;
+    if (g_elems && !RefreshBodyList(site)) list_tries = list_wait = 0;   // another world: look again
     const double dt = 1.0 / 60.0;
     g_clock += dt;
     if (!g_elems && site && list_tries < 6 && list_wait-- <= 0) {
@@ -451,8 +523,16 @@ extern "C" void LabTick(uintptr_t site, uintptr_t m, int off, const char* name) 
     s.on_foot = strncmp(s.name, "walker", 6) == 0;
     // the frame: forward, left, up of the machine in the world
     V3 cc = {0, 0, 0};
-    for (int i = 0; i < n; i++) cc = cc + Contact(rec + i * STRIDE);
+    for (int i = 0; i < n; i++) cc = cc + Centre(rec + i * STRIDE);
     if (n) cc = cc * (1.0 / n);
+    double hub_h = 0;                    // the wheels' centres above the ground: their mean radius
+    {
+        uintptr_t rp = 0;
+        float radii[MAXW];
+        if (n && Rd(&rp, m + RADII_OFF, 8) && Rd(radii, rp, (size_t)n * 4)) {
+            for (int i = 0; i < n; i++) hub_h += radii[i] > 0.05f && radii[i] < 5 ? radii[i] / n : 0;
+        }
+    }
     double mean_ax = 0, mean_az = 0;
     for (int i = 0; i < n; i++) {
         mean_ax += F4(rec + i * STRIDE, 0x10);
@@ -468,6 +548,11 @@ extern "C" void LabTick(uintptr_t site, uintptr_t m, int off, const char* name) 
         for (int k = 0; k < g_nb; k++) {
             JBody b;
             if (!ReadJBody(g_body_ptr[k], &b) || b.id != g_body_id[k]) lost = true;
+        }
+        if (g_listed) {
+            const int before = g_nb;
+            const uint32_t first = g_body_id[0];
+            lost = !ListedBodies(m) || g_nb != before || g_body_id[0] != first;
         }
         if (lost) g_nb = 0, g_find_wait = 0;
         if (!g_nb && g_find_wait-- <= 0) {
@@ -495,7 +580,7 @@ extern "C" void LabTick(uintptr_t site, uintptr_t m, int off, const char* name) 
         mass += bodies[k].mass;
         com = com + bodies[k].pos * bodies[k].mass;
         vel = vel + bodies[k].v * bodies[k].mass;
-        if (main_b < 0 || bodies[k].mass > bodies[main_b].mass) main_b = k;
+        if (main_b < 0 || (!g_listed && bodies[k].mass > bodies[main_b].mass)) main_b = k;
     }
     if (mass > 0) {
         com = com * (1.0 / mass);
@@ -508,9 +593,9 @@ extern "C" void LabTick(uintptr_t site, uintptr_t m, int off, const char* name) 
         left = QRot(bodies[main_b].q, {1, 0, 0});
         up = QRot(bodies[main_b].q, {0, 1, 0});
         frame = true;
-        snprintf(s.frame_src, sizeof s.frame_src, "heaviest body");
+        snprintf(s.frame_src, sizeof s.frame_src, g_listed ? "main body" : "heaviest body");
     } else if (n >= 3) {
-        // from the wheels: front contacts less rear contacts, left less right
+        // from the wheels: front centres less rear centres, left less right
         double zmax = -1e9, zmin = 1e9;
         for (int i = 0; i < n; i++) {
             double z = F4(rec + i * STRIDE, 0x18);
@@ -521,7 +606,7 @@ extern "C" void LabTick(uintptr_t site, uintptr_t m, int off, const char* name) 
         int nf = 0, nr = 0, nl = 0, nrt = 0;
         for (int i = 0; i < n; i++) {
             const unsigned char* r = rec + i * STRIDE;
-            V3 c = Contact(r);
+            V3 c = Centre(r);
             double z = F4(r, 0x18), x = F4(r, 0x10);
             if (z > zmax - 0.3) fr = fr + c, nf++;
             if (z < zmin + 0.3) rr = rr + c, nr++;
@@ -534,12 +619,12 @@ extern "C" void LabTick(uintptr_t site, uintptr_t m, int off, const char* name) 
             up = Norm(Cross(fwd, l0));
             left = Cross(up, fwd);
             frame = true;
-            snprintf(s.frame_src, sizeof s.frame_src, "wheel contacts");
+            snprintf(s.frame_src, sizeof s.frame_src, "wheel positions");
         }
     }
     if (!frame) snprintf(s.frame_src, sizeof s.frame_src, "none");
     s.has_frame = frame;
-    // velocity and acceleration: the bodies' centre of mass, else the wheel contacts' middle
+    // velocity and acceleration: the bodies' centre of mass, else the wheels' middle
     if (mass <= 0 && n) {
         if (g_has_cc_prev) vel = (cc - g_cc_prev) * (1.0 / dt);
         g_cc_prev = cc;
@@ -576,10 +661,10 @@ extern "C" void LabTick(uintptr_t site, uintptr_t m, int off, const char* name) 
     s.mass = (float)mass;
     s.has_mass = mass > 0;
     if (mass > 0 && n && frame) {
-        V3 d = com - cc;                 // from the wheels' ground contacts
+        V3 d = com - cc;                 // from the wheels' centres
         s.com_x = (float)(mean_ax + Dot(d, left));
         s.com_z = (float)(mean_az + Dot(d, fwd));
-        s.h = (float)Dot(d, up);
+        s.h = (float)(Dot(d, up) + hub_h);
         s.has_com = true;
     }
     // bodies table
@@ -589,7 +674,7 @@ extern "C" void LabTick(uintptr_t site, uintptr_t m, int off, const char* name) 
         bv.mass = (float)bodies[k].mass;
         V3 d = bodies[k].pos - (n ? cc : com);
         bv.x = (float)((n ? mean_ax : 0) + Dot(d, left));
-        bv.y = (float)Dot(d, up);
+        bv.y = (float)(Dot(d, up) + (n ? hub_h : 0));
         bv.z = (float)((n ? mean_az : 0) + Dot(d, fwd));
         bv.speed = (float)Len(bodies[k].v);
         bv.ix = (float)bodies[k].inertia.x;
@@ -623,8 +708,8 @@ extern "C" void LabTick(uintptr_t site, uintptr_t m, int off, const char* name) 
         w.travel = mx > mn ? (float)(100.0 * (mx - len) / (mx - mn)) : 0;
         w.drive = F4(r, PhysLabWheel.torque);
         w.brake = F4(r, PhysLabWheel.brake);
-        // the contact point's ground speed, in the wheel's own (steered) axes
-        V3 c = Contact(r);
+        // the wheel centre's ground speed, in the wheel's own (steered) axes
+        V3 c = Centre(r);
         if (ws.has_prev) ws.vel = EmaV(ws.vel, (c - ws.prev_c) * (1.0 / dt), 0.1);
         ws.prev_c = c;
         ws.has_prev = true;
@@ -996,7 +1081,7 @@ static void DrawBodies(const Snap& s) {
     if (!s.nb) {
         Txt(INK, "Bodies: %s", s.bodies_src);
         paper::Note("Mass, centre of mass and the machine's own motion come from the game's physics bodies. Without "
-                    "them, speed and g-forces come from the wheel contacts (rougher).");
+                    "them, speed and g-forces come from the wheels (rougher).");
         return;
     }
     Txt(INK, "%d bodies, %.2f t (%s)", s.nb, s.mass / 1000, s.bodies_src);
@@ -1026,7 +1111,7 @@ static void DrawBodies(const Snap& s) {
         }
         ImGui::EndTable();
     }
-    paper::Dim("x/z in the machine's frame from the wheels' middle; y above the ground; I: inertia kg m2 (body axes).");
+    paper::Dim("x/z from the machine's own origin, as in its file; y above the ground; I: inertia kg m2 (body axes).");
 }
 
 extern "C" int PhysLabDiffToast(char* out, int n, double* age);   // physics_lab.c: the diff lock
