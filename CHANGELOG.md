@@ -1,6 +1,6 @@
 # Physics Lab: changelog
 
-## 0.6.0-beta.3 (not released yet)
+## 0.6.0-beta.3 (28 December 2026)
 
 - New: Physics Lab is now a Tasman Heavy mod. The panel has a Tasman Heavy header with the page's name in it, and the diff lock's slip, the log and a new settings file carry the name too.
 - New: it runs on game build d92831bb5c11 (Steam's staging5 branch, 27 December 2026) as well as 8bc760ee0dcf. On the new build beta 2 turned itself off, so Insert did nothing.

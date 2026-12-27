@@ -68,7 +68,7 @@ Keys are Dear ImGui key names (`Insert`, `Home`, `End`, `F5`, `PageUp`, `Keypad5
 
 ## After a game update
 
-Physics Lab works only on the game build named above. At each start it checks the game's code first, and on any other build it stays off: `physics_lab.log` says `not game ... off`, and your controllers still work. Wait for a Physics Lab update for the new build.
+Physics Lab works only on the game builds named above. At each start it checks the game's code first, and on any other build it stays off: `physics_lab.log` says `not game ... off`, and your controllers still work. Wait for a Physics Lab update for the new build.
 
 ## Remove it
 
@@ -86,7 +86,7 @@ Close the game and delete `XInput1_4.dll` from the game folder. `physics_lab.ini
 - `third_party\imgui-1.92.9-docking`: Dear ImGui 1.92.9, docking branch ([v1.92.9-docking](https://github.com/ocornut/imgui/tree/v1.92.9-docking)). It must be exactly this version: the panel uses the game's own Dear ImGui.
 - `third_party\DirtTownModLoader_sdk`: `modloader.h`, `paper.h` and `imconfig_game.h` from the Dirt Town Mod Loader's [SDK](https://github.com/veilednet/DirtTownModLoader/tree/HEAD/sdk). Only these headers are used; the loader itself isn't needed.
 - Run `codemod\build_standalone.ps1`. It writes `out\standalone\XInput1_4.dll`, and `build\install_standalone.ps1` installs it. It finds the game through Steam, refuses another mod's `XInput1_4.dll`, and takes `-Check` or `-Remove`.
-- `codemod\standalone.cpp` lists every address Physics Lab uses on this build and how each was found. `build\re8` holds the read-only tools that found them (`build\re\scan_wheels.py` is the process reader they use).
+- `codemod\standalone.cpp` lists every address Physics Lab uses on each build. `build\re8` holds the read-only tools that found them (`build\re\scan_wheels.py` is the process reader they use).
 
 ## Licence
 
