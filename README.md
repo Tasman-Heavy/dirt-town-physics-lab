@@ -12,7 +12,7 @@
 
 Physics Lab shows the real physics of whatever you drive, read from the game itself. That covers the game's own machines and mods alike. It's made for tuning vehicle mods. It needs no Mod Loader: it's a single file, `XInput1_4.dll`, that goes next to the game.
 
-**Works on:** Dirt Town 0.2.0, build 8bc760ee0dcf, only.
+**Works on:** Dirt Town 0.2.0, builds 8bc760ee0dcf and d92831bb5c11 (staging5), only.
 
 **Download:** version 0.6.0-beta.3, on the [releases page](https://github.com/Tasman-Heavy/dirt-town-physics-lab/releases). It's a beta.
 

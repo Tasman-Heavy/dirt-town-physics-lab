@@ -1,7 +1,8 @@
 // Physics Lab: finds the wheels of the machine you drive for the panel (lab.cpp), and works the diff lock of a truck
 // whose item has one. standalone.cpp starts it (PhysLabStart) and gives it the game's tick, keys and log.
 //
-// What the game keeps (0.2.0 build 8bc760ee0dcf, read live 2026-12-21): every machine object holds a list {data, count,
+// What the game keeps (0.2.0; the offsets here are build 8bc760ee0dcf's, read live 2026-12-21, and layout.h has the names
+// that stand for them on each build): every machine object holds a list {data, count,
 // capacity} of wheel records 0x1A0 bytes each, at machine + 0xF80, the game's own machines and format 2 mods alike.
 // Per record:
 //   +0x10 Vec3  attach point in the item frame (x left, y up, z forward; a bogie's wheels move with the beam)
@@ -27,10 +28,10 @@
 #include <math.h>
 #include "modloader.h"
 #include "difflock.h"
+#include "layout.h"
 
 #define MOD "physics_lab"
 #define VERSION "0.6.0-beta.3"
-#define STRIDE 0x1A0
 #define MAXW 24
 #define KNOWN_OFF 0xF80              // {data, count, capacity}
 #define SCAN_BYTES 0x4000            // how much of a machine is looked through
@@ -43,7 +44,7 @@ void LabTick(uintptr_t site, uintptr_t machine, int wheel_off, const char* name)
 static uintptr_t g_machine;          // the machine you drive (0: none)
 static int g_off = -1;               // where its wheel list is (-1: not looked, -2: none)
 static char g_name[64];
-static unsigned char g_rec[MAXW * STRIDE];
+static unsigned char g_rec[MAXW * STRIDE_MAX];
 
 static float F(const unsigned char* r, int o) { float f; memcpy(&f, r + o, 4); return f; }
 
@@ -60,7 +61,7 @@ static int SafeCopy(void* dst, uintptr_t src, size_t n) {
 static int PlausibleRecord(const unsigned char* r) {
     float px = F(r, 0x10), py = F(r, 0x14), pz = F(r, 0x18);
     float dx = F(r, 0x20), dy = F(r, 0x24), dz = F(r, 0x28);
-    float mn = F(r, 0x80), mx = F(r, 0x84), inert = F(r, 0x88), brake = F(r, 0x8C), steer = F(r, 0x90);
+    float mn = F(r, PhysLabWheel.susp_min), mx = F(r, PhysLabWheel.susp_max), inert = F(r, PhysLabWheel.inertia), brake = F(r, PhysLabWheel.brake_max), steer = F(r, PhysLabWheel.steer_max);
     float dl = dx * dx + dy * dy + dz * dz;
     if (!(fabsf(px) < 60 && fabsf(py) < 60 && fabsf(pz) < 60)) return 0;
     if (memcmp(r + 0x18, r + 0x1C, 4) != 0) return 0;          // a Jolt Vec3 keeps z in w too
@@ -447,17 +448,17 @@ static int DrivenWheels(uintptr_t m, LockWheel* w, unsigned char** recs) {
     const float *radii = FloatsAt(m, RADII_OFF), *slip = FloatsAt(m, SLIPV_OFF);
     for (int i = 0; i < all && radii && slip; i++) {
         unsigned char* r = (unsigned char*)first + i * STRIDE;
-        int track = *(int*)(r + 0x98), on = *(int*)(r + 0xA0);
+        int track = *(int*)(r + PhysLabWheel.track), on = *(int*)(r + PhysLabWheel.shaft);
         if (track >= 0 || on < 0 || n >= LOCK_MAXW) continue;
         if (shaft < 0) shaft = on;
         if (on != shaft) continue;
         LockWheel* k = &w[n];
-        k->steered = F(r, 0x90) > 0;
-        k->inertia = F(r, 0x88);
+        k->steered = F(r, PhysLabWheel.steer_max) > 0;
+        k->inertia = F(r, PhysLabWheel.inertia);
         k->radius = radii[i];
-        k->load = fmaxf(0, F(r, 0xCC));
-        k->spin = F(r, 0xB8);
-        k->torque = F(r, 0xAC);
+        k->load = fmaxf(0, F(r, PhysLabWheel.load));
+        k->spin = F(r, PhysLabWheel.spin);
+        k->torque = F(r, PhysLabWheel.torque);
         k->ground = (k->spin + s_lock.ran[n]) * k->radius - slip[i];
         if (!(k->inertia > 0 && k->inertia < 1e7f && k->radius > 0.05f && k->radius < 5 && fabsf(k->spin) < 1000 &&
               fabsf(k->torque) < 1e8f && fabsf(k->ground) < 500 && k->load < 1e8f)) return 0;
@@ -483,12 +484,12 @@ static void JoinWheels(uintptr_t m) {
     for (int k = 0; k < n; k++) {
         s_lock_t[k].wrote = w[k].torque;
         if (!Joined()) {
-            if (same) *(float*)(r[k] + 0xAC) = w[k].torque;
+            if (same) *(float*)(r[k] + PhysLabWheel.torque) = w[k].torque;
             continue;
         }
         if (!isfinite(w[k].spin) || !isfinite(w[k].torque)) continue;
-        *(float*)(r[k] + 0xAC) = w[k].torque;
-        *(float*)(r[k] + 0xB8) = w[k].spin;
+        *(float*)(r[k] + PhysLabWheel.torque) = w[k].torque;
+        *(float*)(r[k] + PhysLabWheel.spin) = w[k].spin;
     }
 }
 
@@ -501,7 +502,7 @@ static void SettleWheels(uintptr_t m) {
     if (!n || n != s_lock_n) return;
     LockSettle(&s_lock, w, n);
     for (int k = 0; k < n; k++)
-        if (isfinite(w[k].spin)) *(float*)(r[k] + 0xB8) = w[k].spin;
+        if (isfinite(w[k].spin)) *(float*)(r[k] + PhysLabWheel.spin) = w[k].spin;
 }
 
 // From standalone.cpp, around the game's step of a machine's wheels (once a physics step, every machine of a mod):

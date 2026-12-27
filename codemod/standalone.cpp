@@ -1,5 +1,5 @@
 // Physics Lab without a Mod Loader: this file makes physics_lab.c and lab.cpp run on their own in Dirt Town 0.2.0 build
-// 8bc760ee0dcf (the public branch since 2026-12-21), which no Mod Loader supports.
+// 8bc760ee0dcf (public since 2026-12-21) and d92831bb5c11 (the staging5 branch, 2026-12-27), whichever it finds.
 //
 // How it gets in: it is XInput1_4.dll beside dirttown.exe. The game's SDL loads that by name when it starts its game
 // controllers, so this copy is found first; every XInput call is passed on to the system's XInput1_4.dll. The game's
@@ -9,8 +9,8 @@
 // What it gives physics_lab.c and lab.cpp, as the Mod Loader SDK's MLApi table (modloader.h):
 //  - the frame: the site's main loop calls ImGui::NewFrame() at one place; that call goes through here, and right
 //    after the game's NewFrame the tick (60 a second, by the clock) and the panel run, in the game's Dear ImGui
-//    context. The main loop keeps the site in r14 the whole time, so the hook hands it on.
-//  - the machine you drive: the site's machine list at site + 0x15760, {data, count, capacity}, empty
+//    context. The main loop keeps the site in a register (r14, rdi on d92831bb5c11), so the hook hands it on.
+//  - the machine you drive (offsets of 8bc760ee0dcf; kBuilds has each build's): the site's machine list at site + 0x15760, {data, count, capacity}, empty
 //    slots 0, and the number of the one you drive at site + 0x15B5C (offsets from the
 //    code, the list's shape read live 2026-12-21: build\re8\live_frame.py).
 //  - the diff lock: the step of a mod's machine (rva 0x211F60, once a physics step) works its drive and then moves its
@@ -34,32 +34,49 @@
 #include <string.h>
 
 #include "paper.h"
+#include "layout.h"
 
 #define HOST_VERSION "0.6.0-beta.3"
-#define GAME_ID "8bc760ee0dcf"
+#define GAME_ID "d92831bb5c11"          // the newest build it runs on (release.py reads this)
+#define GAME_IDS "8bc760ee0dcf or " GAME_ID
 
-// ---- the game's code and data, build 8bc760ee0dcf (offsets from dirttown.exe's base)
-#define RVA_FRAME_CALL 0x974459u        // call ImGui::NewFrame in the site's main loop (r14 = the site)
-#define RVA_NEWFRAME 0x1884ED0u
-#define RVA_WHEELS_CALL 0x212F18u       // call (step the wheels) in the step of a mod's machine (rcx = the machine)
-#define RVA_WHEELS 0x3EDB50u
-#define RVA_SET_NEXT_SIZE 0x1843E90u    // ImGui::SetNextWindowSize: mov rax, [GImGui]
-#define RVA_CREATE_CTX 0x18960CEu       // in ImGui::CreateContext: mov rdx, [alloc user]; ...; call [alloc fn]
-#define RVA_GIMGUI 0x22BA728u
-#define RVA_ALLOC_FN 0x1D25678u
-#define RVA_FREE_FN 0x1D25670u
-#define RVA_ALLOC_USER 0x22BA7A0u
-#define SITE_MACHINES 0x15760u          // {machine** data, count, capacity}; a slot is 0 when its machine is gone
-#define SITE_SEAT 0x15B5Cu              // int: the number of the machine you drive (-1 none)
-// three of the main loop's reads of them, to be sure these offsets are this build's
-static const struct { uint32_t rva; const char* hex; } kChecks[] = {
-    {0x9731AB, "498b9660570100"},       // mov rdx, [r14 + 0x15760]
-    {0x974FC4, "4963965c5b0100"},       // movsxd rdx, dword [r14 + 0x15B5C]
-    {0x974FF7, "418bbe145c0100"},       // mov edi, [r14 + 0x15C14] (the local player)
+// ---- the game's code and data on each build we know (offsets from dirttown.exe's base)
+struct Check { uint32_t rva; const char* hex; };
+struct Build {
+    const char* id;
+    uint32_t frame_call, newframe;      // call ImGui::NewFrame in the site's main loop
+    uint8_t site_reg[3];                // mov rcx, <the register that holds the site at that call>
+    uint32_t wheels_call, wheels;       // call (step the wheels) in the step of a mod's machine (rcx = the machine)
+    uint32_t set_next_size;             // ImGui::SetNextWindowSize: mov rax, [GImGui]
+    uint32_t create_ctx;                // in ImGui::CreateContext: mov rdx, [alloc user]; ...; call [alloc fn]
+    uint32_t gimgui, alloc_fn, free_fn, alloc_user;
+    uint32_t site_machines;             // {machine** data, count, capacity}; a slot is 0 when its machine is gone
+    uint32_t site_seat;                 // int: the number of the machine you drive (-1 none)
+    Check checks[4];                    // the game's own reads of the two, to be sure these offsets are this build's
+    WheelLayout wheel;
 };
+static const Build kBuilds[] = {
+    // public since 2026-12-21, Steam build 27535554
+    {"8bc760ee0dcf", 0x974459, 0x1884ED0, {0x4C, 0x89, 0xF1}, 0x212F18, 0x3EDB50, 0x1843E90, 0x18960CE,
+     0x22BA728, 0x1D25678, 0x1D25670, 0x22BA7A0, 0x15760, 0x15B5C,
+     {{0x9731AB, "498b9660570100"},     // mov rdx, [r14 + 0x15760]
+      {0x974FC4, "4963965c5b0100"},     // movsxd rdx, dword [r14 + 0x15B5C]
+      {0x974FF7, "418bbe145c0100"}},    // mov edi, [r14 + 0x15C14] (the local player)
+     {0x1A0, 0x80, 0x84, 0x88, 0x8C, 0x90, 0x98, 0xA0, 0xAC, 0xB0, 0xB4, 0xB8, 0xC0, 0xCC, 0xD0, 0xD4, 0x120}},
+    // the staging5 branch of 2026-12-27, Steam build 27700264: the site is in rdi, a wheel's record is 0x20 longer
+    {"d92831bb5c11", 0x924727, 0x1759AD0, {0x48, 0x89, 0xF9}, 0x1ED48B, 0x42E0C0, 0x1718A90, 0x176ACCE,
+     0x2065CC8, 0x1B56C98, 0x1B56C90, 0x2065D40, 0x11820, 0x11A4C,
+     {{0x902AB0, "8b814c1a010085c07816483b8128180100"},     // the machine you drive: mov eax, [rcx + 0x11A4C]; cmp the count
+      {0x902AC3, "488b9120180100488b04c2c3"},               // mov rdx, [rcx + 0x11820]; mov rax, [rdx + rax * 8]; ret
+      {0x9252CD, "4889f983bf501a010002"},                   // after the frame call: mov rcx, rdi (the site)
+      {0x925303, "4863974c1a0100"}},                        // movsxd rdx, dword [rdi + 0x11A4C]
+     {0x1C0, 0x90, 0x94, 0xA0, 0xA4, 0xA8, 0xB0, 0xB8, 0xCC, 0xD0, 0xD4, 0xD8, 0xE0, 0xEC, 0xF0, 0xF4, 0x140}},
+};
+static const Build* g_b = &kBuilds[0];  // the one the game is (set by FindBuild)
+extern "C" WheelLayout PhysLabWheel = {};
 
 // Our Dear ImGui must lay out the context exactly as the game's: its CreateContext allocates 0x2D60 bytes (the mov ecx
-// in the bytes checked at RVA_CREATE_CTX) and its SetNextWindowSize sets the flags at +0x2058 and the size at +0x207C.
+// in the bytes checked at g_b->create_ctx) and its SetNextWindowSize sets the flags at +0x2058 and the size at +0x207C.
 static_assert(sizeof(ImGuiContext) == 0x2D60, "Dear ImGui's context differs from the game's: wrong version or config");
 static_assert(offsetof(ImGuiContext, NextWindowData) + offsetof(ImGuiNextWindowData, HasFlags) == 0x2058, "ImGui layout");
 static_assert(offsetof(ImGuiContext, NextWindowData) + offsetof(ImGuiNextWindowData, SizeVal) == 0x207C, "ImGui layout");
@@ -253,7 +270,7 @@ template <class T> static bool At(uintptr_t a, T* v) {
 static uintptr_t ApiControlled(uintptr_t site) {
     uintptr_t data = 0, count = 0, m = 0;
     int seat = -1;
-    if (!site || !At(site + SITE_MACHINES, &data) || !At(site + SITE_MACHINES + 8, &count) || !At(site + SITE_SEAT, &seat))
+    if (!site || !At(site + g_b->site_machines, &data) || !At(site + g_b->site_machines + 8, &count) || !At(site + g_b->site_seat, &seat))
         return 0;
     if (seat < 0 || !data || count > 4096 || (uint64_t)seat >= count) return 0;
     return At(data + (uint64_t)seat * 8, &m) ? m : 0;
@@ -261,7 +278,7 @@ static uintptr_t ApiControlled(uintptr_t site) {
 
 extern "C" int PhysLabOnSite(uintptr_t site, uintptr_t m) {     // physics_lab.c: is the machine still in the site's list
     uintptr_t data = 0, count = 0, q = 0;
-    if (!m || !site || !At(site + SITE_MACHINES, &data) || !At(site + SITE_MACHINES + 8, &count) || !data || count > 4096)
+    if (!m || !site || !At(site + g_b->site_machines, &data) || !At(site + g_b->site_machines + 8, &count) || !data || count > 4096)
         return 0;
     for (uint64_t i = 0; i < count; i++)
         if (At(data + i * 8, &q) && q == m) return 1;
@@ -333,7 +350,7 @@ static void Style(ImGuiStyle& s, float k) {
 }
 
 static ImGuiContext* GameContext() {
-    ImGuiContext* ctx = *(ImGuiContext**)(g_base + RVA_GIMGUI);
+    ImGuiContext* ctx = *(ImGuiContext**)(g_base + g_b->gimgui);
     return ctx && ctx->WithinFrameScope ? ctx : nullptr;
 }
 
@@ -369,9 +386,9 @@ static int ApiImGui(MLImGui* out) {
     ImGuiContext* ctx = g_on ? GameContext() : nullptr;
     if (!out || !ctx || !g_fonts_done) return 0;
     out->context = ctx;
-    out->alloc = *(void* (**)(size_t, void*))(g_base + RVA_ALLOC_FN);
-    out->free = *(void (**)(void*, void*))(g_base + RVA_FREE_FN);
-    out->user = *(void**)(g_base + RVA_ALLOC_USER);
+    out->alloc = *(void* (**)(size_t, void*))(g_base + g_b->alloc_fn);
+    out->free = *(void (**)(void*, void*))(g_base + g_b->free_fn);
+    out->user = *(void**)(g_base + g_b->alloc_user);
     out->font_bold = g_fBold;
     out->font_regular = g_fLabel;
     out->font_black = g_fBlack;
@@ -427,7 +444,7 @@ static void FillApi() {
     g_api.PlayerPos = &ApiPlayerPos;
     g_api.MachineName = &ApiMachineName;
     g_api.HookCall = &ApiHookCall;
-    g_api.game_id = GAME_ID;
+    g_api.game_id = g_b->id;
     g_api.game_version = "0.2.0";
     g_api.steam_branch = "";
     g_api.engine = 1;
@@ -448,8 +465,8 @@ static void GameFrame(uintptr_t site) {
     if (!ctx) return;
     static bool alloc = false;
     if (!alloc) {
-        ImGui::SetAllocatorFunctions(*(ImGuiMemAllocFunc*)(g_base + RVA_ALLOC_FN), *(ImGuiMemFreeFunc*)(g_base + RVA_FREE_FN),
-                                     *(void**)(g_base + RVA_ALLOC_USER));
+        ImGui::SetAllocatorFunctions(*(ImGuiMemAllocFunc*)(g_base + g_b->alloc_fn), *(ImGuiMemFreeFunc*)(g_base + g_b->free_fn),
+                                     *(void**)(g_base + g_b->alloc_user));
         alloc = true;
     }
     ImGui::SetCurrentContext(ctx);
@@ -458,8 +475,8 @@ static void GameFrame(uintptr_t site) {
         g_first_frame = false;
         uintptr_t count = 0;
         int seat = -1;
-        At(site + SITE_MACHINES + 8, &count);
-        At(site + SITE_SEAT, &seat);
+        At(site + g_b->site_machines + 8, &count);
+        At(site + g_b->site_seat, &seat);
         Log("first frame on a site (%p): %llu machine slots, you in #%d, display %.0f x %.0f", (void*)site,
             (unsigned long long)count, seat, ImGui::GetIO().DisplaySize.x, ImGui::GetIO().DisplaySize.y);
     }
@@ -541,23 +558,38 @@ static void* AllocNear(uint8_t* base) {         // a page within 2 GB of the gam
 
 static const char* CheckGame() {
     __try {
-        if (!CallIs(RVA_FRAME_CALL, RVA_NEWFRAME)) {
-            if (g_base[RVA_FRAME_CALL] == 0xE8) return "the NewFrame call goes elsewhere (another mod changed it?)";
+        if (!CallIs(g_b->frame_call, g_b->newframe)) {
+            if (g_base[g_b->frame_call] == 0xE8) return "the NewFrame call goes elsewhere (another mod changed it?)";
             return "no NewFrame call where this build has it";
         }
-        if (!BytesAre(RVA_SET_NEXT_SIZE, "488b05........488b09838858200000024889887c200000") ||
-            RipTarget(RVA_SET_NEXT_SIZE + 3, RVA_SET_NEXT_SIZE + 7) != RVA_GIMGUI)
+        if (!BytesAre(g_b->set_next_size, "488b05........488b09838858200000024889887c200000") ||
+            RipTarget(g_b->set_next_size + 3, g_b->set_next_size + 7) != g_b->gimgui)
             return "the game's Dear ImGui is not where this build has it";
-        if (!BytesAre(RVA_CREATE_CTX, "488b15........4889cbb9602d0000ff15........") ||
-            RipTarget(RVA_CREATE_CTX + 3, RVA_CREATE_CTX + 7) != RVA_ALLOC_USER ||
-            RipTarget(RVA_CREATE_CTX + 17, RVA_CREATE_CTX + 21) != RVA_ALLOC_FN)
+        if (!BytesAre(g_b->create_ctx, "488b15........4889cbb9602d0000ff15........") ||
+            RipTarget(g_b->create_ctx + 3, g_b->create_ctx + 7) != g_b->alloc_user ||
+            RipTarget(g_b->create_ctx + 17, g_b->create_ctx + 21) != g_b->alloc_fn)
             return "the game's Dear ImGui allocator is not where this build has it";
-        for (const auto& c : kChecks)
-            if (!BytesAre(c.rva, c.hex)) return "the site's machine list is not where this build has it";
+        for (const auto& c : g_b->checks)
+            if (c.hex && !BytesAre(c.rva, c.hex)) return "the site's machine list is not where this build has it";
     } __except (EXCEPTION_EXECUTE_HANDLER) {
         return "the game's code could not be read";
     }
     return nullptr;
+}
+
+// Which build this is: the one whose every check passes (nullptr); else why not, for the build that came closest.
+static const char* FindBuild() {
+    const char* why = nullptr;
+    for (const Build& b : kBuilds) {
+        g_b = &b;
+        const char* w = CheckGame();
+        if (!w) {
+            PhysLabWheel = b.wheel;
+            return nullptr;
+        }
+        if (!why || g_base[b.frame_call] == 0xE8) why = w;
+    }
+    return why;
 }
 
 // the 5-byte call at rva `at` to `stub`; false (and nothing changed) if it cannot be
@@ -587,8 +619,8 @@ static bool Hook() {
         return false;
     }
     memset(stub, 0xCC, 0x1000);
-    // mov rcx, r14 ; mov rax, FrameHook ; jmp rax   (the main loop's site is in r14; NewFrame takes nothing)
-    uint8_t code[] = {0x4C, 0x89, 0xF1, 0x48, 0xB8, 0, 0, 0, 0, 0, 0, 0, 0, 0xFF, 0xE0};
+    // mov rcx, <site> ; mov rax, FrameHook ; jmp rax   (the main loop keeps the site in a register; NewFrame takes nothing)
+    uint8_t code[] = {g_b->site_reg[0], g_b->site_reg[1], g_b->site_reg[2], 0x48, 0xB8, 0, 0, 0, 0, 0, 0, 0, 0, 0xFF, 0xE0};
     void* fn = (void*)&FrameHook;
     memcpy(code + 5, &fn, 8);
     memcpy(stub, code, sizeof code);
@@ -600,12 +632,12 @@ static bool Hook() {
     DWORD old;
     VirtualProtect(stub, 0x1000, PAGE_EXECUTE_READ, &old);
     FlushInstructionCache(GetCurrentProcess(), stub, 0x1000);
-    g_newframe = (void (*)(void))(g_base + RVA_NEWFRAME);
-    g_wheels = (void (*)(uintptr_t, uintptr_t))(g_base + RVA_WHEELS);
-    if (!Redirect(RVA_FRAME_CALL, stub, "the panel")) return false;
+    g_newframe = (void (*)(void))(g_base + g_b->newframe);
+    g_wheels = (void (*)(uintptr_t, uintptr_t))(g_base + g_b->wheels);
+    if (!Redirect(g_b->frame_call, stub, "the panel")) return false;
     // mov rcx, rbx ; mov rdx, rsi ; call: the machine and the site handed on. Without it the panel works, the lock not.
-    if (BytesAre(RVA_WHEELS_CALL - 6, "4889d94889f2e8") && CallIs(RVA_WHEELS_CALL, RVA_WHEELS))
-        PhysLabWheelsHooked = Redirect(RVA_WHEELS_CALL, stub + 0x40, "the diff lock");
+    if (BytesAre(g_b->wheels_call - 6, "4889d94889f2e8") && CallIs(g_b->wheels_call, g_b->wheels))
+        PhysLabWheelsHooked = Redirect(g_b->wheels_call, stub + 0x40, "the diff lock");
     else
         Log("the diff lock: the step of the wheels is not as this build has it (another mod changed it?), no diff lock");
     return true;
@@ -620,12 +652,14 @@ static void Start() {
     g_base = (uint8_t*)GetModuleHandleW(nullptr);
     QueryPerformanceFrequency(&g_qpf);
     WriteDefaultIni();
-    Log("Tasman Heavy Physics Lab %s (standalone, XInput1_4.dll) for Dirt Town %s; the game at %p", HOST_VERSION, GAME_ID, (void*)g_base);
-    const char* why = CheckGame();
+    Log("Tasman Heavy Physics Lab %s (standalone, XInput1_4.dll) for Dirt Town %s; the game at %p", HOST_VERSION, GAME_IDS,
+        (void*)g_base);
+    const char* why = FindBuild();
     if (why) {
-        Log("not game %s (%s): off, XInput passed on only. A Physics Lab for this build is needed.", GAME_ID, why);
+        Log("not game %s (%s): off, XInput passed on only. A Physics Lab for this build is needed.", GAME_IDS, why);
         return;
     }
+    Log("game build %s", g_b->id);
     FillApi();
     ReadKeys(true);
     if (!Hook()) return;
