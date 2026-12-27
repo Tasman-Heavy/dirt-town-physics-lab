@@ -2,7 +2,7 @@
 // every frame (standalone.cpp calls it). Nothing here comes from a vehicle's files, so it is the same for the game's own machines,
 // mods, wheeled, tracked or articulated ones.
 //
-// What it reads (game 0.2.0, 8bc760ee0dcf):
+// What it reads (game 0.2.0, 8bc760ee0dcf and d92831bb5c11):
 //  - the wheel list {data, count, capacity} at machine + 0xF80 (physics_lab.c finds it; the field layout is described
 //    there). Every wheeled class seen keeps one: truck, hooklift, feeder, walker and the format 2 machines.
 //  - the machine's Jolt bodies (Jolt 5.6, double precision): Body +0x00 centre of mass (double[4], w = z), +0x20
@@ -21,9 +21,9 @@
 #include <cstdio>
 #include <cstring>
 #include "brand.h"
+#include "layout.h"
 
 #define MOD "physics_lab"
-#define STRIDE 0x1A0
 #define MAXW 24
 #define MAXB 12
 #define G 9.81
@@ -410,8 +410,13 @@ static void RefreshKeys() {
 }
 
 // ------------------------------------------------------------------------------------------------------- one tick
+static V3 Contact(const unsigned char* r) {     // where a wheel touches the ground, in the world
+    const int o = PhysLabWheel.contact;
+    return V3{D8(r, o), D8(r, o + 8), D8(r, o + 16)};
+}
+
 extern "C" void LabTick(uintptr_t site, uintptr_t m, int off, const char* name) {
-    static unsigned char rec[MAXW * STRIDE];
+    static unsigned char rec[MAXW * STRIDE_MAX];
     static Snap s;
     static int list_tries, list_wait, key_wait;
     const double dt = 1.0 / 60.0;
@@ -446,7 +451,7 @@ extern "C" void LabTick(uintptr_t site, uintptr_t m, int off, const char* name) 
     s.on_foot = strncmp(s.name, "walker", 6) == 0;
     // the frame: forward, left, up of the machine in the world
     V3 cc = {0, 0, 0};
-    for (int i = 0; i < n; i++) cc = cc + V3{D8(rec + i * STRIDE, 0x120), D8(rec + i * STRIDE, 0x128), D8(rec + i * STRIDE, 0x130)};
+    for (int i = 0; i < n; i++) cc = cc + Contact(rec + i * STRIDE);
     if (n) cc = cc * (1.0 / n);
     double mean_ax = 0, mean_az = 0;
     for (int i = 0; i < n; i++) {
@@ -516,7 +521,7 @@ extern "C" void LabTick(uintptr_t site, uintptr_t m, int off, const char* name) 
         int nf = 0, nr = 0, nl = 0, nrt = 0;
         for (int i = 0; i < n; i++) {
             const unsigned char* r = rec + i * STRIDE;
-            V3 c = {D8(r, 0x120), D8(r, 0x128), D8(r, 0x130)};
+            V3 c = Contact(r);
             double z = F4(r, 0x18), x = F4(r, 0x10);
             if (z > zmax - 0.3) fr = fr + c, nf++;
             if (z < zmin + 0.3) rr = rr + c, nr++;
@@ -604,8 +609,8 @@ extern "C" void LabTick(uintptr_t site, uintptr_t m, int off, const char* name) 
         w.ax = F4(r, 0x10);
         w.ay = F4(r, 0x14);
         w.az = F4(r, 0x18);
-        double steer = F4(r, 0xB4), spin = F4(r, 0xB8), len = F4(r, 0xC0), mn = F4(r, 0x80), mx = F4(r, 0x84);
-        double fz = F4(r, 0xCC), fx = F4(r, 0xD0) * 60.0, fy = F4(r, 0xD4) * 60.0;
+        double steer = F4(r, PhysLabWheel.steer), spin = F4(r, PhysLabWheel.spin), len = F4(r, PhysLabWheel.length), mn = F4(r, PhysLabWheel.susp_min), mx = F4(r, PhysLabWheel.susp_max);
+        double fz = F4(r, PhysLabWheel.load), fx = F4(r, PhysLabWheel.flong) * 60.0, fy = F4(r, PhysLabWheel.flat) * 60.0;
         ws.fz = Ema(ws.fz, fz, 0.1);
         ws.fx = Ema(ws.fx, fx, 0.1);
         ws.fy = Ema(ws.fy, fy, 0.1);
@@ -616,10 +621,10 @@ extern "C" void LabTick(uintptr_t site, uintptr_t m, int off, const char* name) 
         w.steer = (float)Deg(steer);
         w.rpm = (float)(spin * 60.0 / 6.283185307);
         w.travel = mx > mn ? (float)(100.0 * (mx - len) / (mx - mn)) : 0;
-        w.drive = F4(r, 0xAC);
-        w.brake = F4(r, 0xB0);
+        w.drive = F4(r, PhysLabWheel.torque);
+        w.brake = F4(r, PhysLabWheel.brake);
         // the contact point's ground speed, in the wheel's own (steered) axes
-        V3 c = {D8(r, 0x120), D8(r, 0x128), D8(r, 0x130)};
+        V3 c = Contact(r);
         if (ws.has_prev) ws.vel = EmaV(ws.vel, (c - ws.prev_c) * (1.0 / dt), 0.1);
         ws.prev_c = c;
         ws.has_prev = true;
@@ -734,7 +739,7 @@ extern "C" void LabTick(uintptr_t site, uintptr_t m, int off, const char* name) 
     if (want_tare || (!g_tare && g_still > 6 && n)) {
         for (int i = 0; i < n; i++) {
             g_ws[i].tare_fz = g_ws[i].fz;
-            g_ws[i].tare_len = F4(rec + i * STRIDE, 0xC0);
+            g_ws[i].tare_len = F4(rec + i * STRIDE, PhysLabWheel.length);
         }
         g_tare = n > 0;
         g_tare_t = g_clock;
