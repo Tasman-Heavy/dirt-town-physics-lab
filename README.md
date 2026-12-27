@@ -1,12 +1,30 @@
+<p align="center">
+  <img src="images/physics-lab-banner.svg" alt="Physics Lab by Tasman Heavy: live per-wheel physics for whatever you drive in Dirt Town" width="100%">
+</p>
+
+<p align="center">
+  <a href="https://github.com/Tasman-Heavy"><img src="https://img.shields.io/badge/Tasman%20Heavy-TSM--HVY-F5B400?style=for-the-badge&labelColor=111827" alt="Tasman Heavy, TSM-HVY"></a>
+  <a href="https://github.com/Tasman-Heavy/dirt-town-physics-lab/releases"><img src="https://img.shields.io/badge/Download-Releases-4B5563?style=for-the-badge&labelColor=111827" alt="Download from the releases page"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/Licence-MIT-6B7280?style=for-the-badge&labelColor=111827" alt="Licence: MIT"></a>
+</p>
+
 # Physics Lab for Dirt Town
 
 Physics Lab shows the real physics of whatever you drive, read from the game itself. That covers the game's own machines and mods alike. It's made for tuning vehicle mods. It needs no Mod Loader: it's a single file, `XInput1_4.dll`, that goes next to the game.
 
 **Works on:** Dirt Town 0.2.0, build 8bc760ee0dcf, only.
 
-**Download:** version 0.6.0-beta.2, on the [releases page](https://github.com/A3-TasmanDynamics/dirt-town-physics-lab/releases). It's a beta.
+**Download:** version 0.6.0-beta.2, on the [releases page](https://github.com/Tasman-Heavy/dirt-town-physics-lab/releases). It's a beta.
 
 ## What it does
+
+<p align="center">
+  <img src="images/card-loads.svg" alt="Loads: weight on every wheel" width="32%">
+  <img src="images/card-motion.svg" alt="Motion: speed, g-force, slip angle" width="32%">
+  <img src="images/card-wheels.svg" alt="Wheels: spin, slip and suspension" width="32%">
+  <img src="images/card-record.svg" alt="Record: 20 samples a second to CSV" width="32%">
+  <img src="images/card-difflock.svg" alt="Diff lock: rear wheels turn as one" width="32%">
+</p>
 
 - **The panel.** It stays hidden until you press Insert. Each press turns its pages: Loads, Motion, Wheels, Bodies, then hidden again.
   - Each wheel's load, spin, slip, suspension travel and tyre forces.
