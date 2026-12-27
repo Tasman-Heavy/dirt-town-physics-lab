@@ -12,7 +12,7 @@ typedef struct {
     int steer, spin;                 // float, rad (+ = left) and rad/s (+ = rolling forward)
     int length, load;                // float, suspension length (m) and force (N)
     int flong, flat;                 // float, friction impulses of the last step (N s)
-    int contact;                     // double[3], contact point (world)
+    int centre;                      // double[3], the wheel's centre (world)
 } WheelLayout;
 #ifdef __cplusplus
 extern "C" WheelLayout PhysLabWheel;
@@ -20,3 +20,4 @@ extern "C" WheelLayout PhysLabWheel;
 extern WheelLayout PhysLabWheel;
 #endif
 #define STRIDE (PhysLabWheel.stride)
+#define RADII_OFF 0x158              // machine -> each wheel's radius (floats)

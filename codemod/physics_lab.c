@@ -16,7 +16,7 @@
 //   +0xC0 float suspension length (m)   +0xC4 its rate (m/s)   +0xCC suspension force (N)
 //   +0xD0 float longitudinal friction impulse of the last step (N s, + = pushes forward)
 //   +0xD4 float lateral friction impulse of the last step (N s, + = pushes left)
-//   +0xE0 Vec3  ground normal (world)   +0x120 double[3] contact point (world)
+//   +0xE0 Vec3  ground normal (world)   +0x120 double[3] wheel centre (world)
 // The list is found again by its shape when it is not at that offset, and every read is guarded, so a machine laid out
 // another way only gives "no wheel list" in the log: it never takes the game down.
 #define WIN32_LEAN_AND_MEAN
@@ -35,7 +35,6 @@
 #define MAXW 24
 #define KNOWN_OFF 0xF80              // {data, count, capacity}
 #define SCAN_BYTES 0x4000            // how much of a machine is looked through
-#define RADII_OFF 0x158              // machine -> each wheel's radius (floats)
 #define SLIPV_OFF 0x2F0              // machine -> each wheel's slip in the last step, spin x radius - ground speed (m/s)
 
 static const MLApi* ml;

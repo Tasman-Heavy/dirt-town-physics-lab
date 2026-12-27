@@ -30,7 +30,7 @@ Physics Lab shows the real physics of whatever you drive, read from the game its
   - Each wheel's load, spin, slip, suspension travel and tyre forces.
   - Weight split front/rear and left/right, and load transfer.
   - Speed, g-forces, slip angles, tractive force and power at the wheels.
-  - The Bodies page (each physics body's mass and centre of mass) shows "-" on this game build for now: Physics Lab doesn't find them there yet.
+  - The Bodies page shows the mass, centre of mass and inertia of each part of the machine, with an attached bucket included, and the whole machine's total.
 - **Tare** (Home). Stand still on level ground and press it, and loads and travel count from there. If you haven't, it tares itself after 6 seconds standing still.
 - **Record** (End). Starts and stops a CSV at 20 samples a second, in `physics_lab_telemetry` next to the game.
 - **Diff lock**, for vehicle mods. If a truck's item has a `[[control]]` named `diff_lock` (a toggle with a key) and a `[[road_drive]]`, that key locks its rear drive wheels together, the way a tandem-drive truck's diff locks do. The Volvo FMX's K switch uses it.
